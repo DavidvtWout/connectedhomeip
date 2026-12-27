@@ -130,21 +130,59 @@ static CHIP_ERROR RemoveMdnsQuery(GenericContext * ctx)
     return CHIP_NO_ERROR;
 }
 
+// Set while EspDnssdInit() is waiting for the first IPv6 address.
+static DnssdAsyncReturnCallback sPendingInitCallback = nullptr;
+static void * sPendingInitContext                    = nullptr;
+
+static bool HasIPv6Address()
+{
+    using DeviceLayer::Internal::ESP32Utils;
+    return ESP32Utils::HasIPv6LinkLocalAddress(ESP32Utils::kDefaultWiFiStationNetifKey) ||
+        ESP32Utils::HasIPv6LinkLocalAddress(ESP32Utils::kDefaultEthernetNetifKey);
+}
+
+static void CompleteInitOnIPv6Address(const DeviceLayer::ChipDeviceEvent * event, intptr_t arg)
+{
+    VerifyOrReturn(event->Type == DeviceLayer::DeviceEventType::kInterfaceIpAddressChanged &&
+                   event->InterfaceIpAddressChanged.Type == DeviceLayer::InterfaceIpChangeType::kIpV6_Assigned);
+
+    DeviceLayer::PlatformMgr().RemoveEventHandler(CompleteInitOnIPv6Address, arg);
+
+    DnssdAsyncReturnCallback initCallback = sPendingInitCallback;
+    void * context                        = sPendingInitContext;
+    sPendingInitCallback                  = nullptr;
+    sPendingInitContext                   = nullptr;
+
+    VerifyOrReturn(initCallback != nullptr);
+    initCallback(context, CHIP_NO_ERROR);
+}
+
 CHIP_ERROR EspDnssdInit(DnssdAsyncReturnCallback initCallback, DnssdAsyncReturnCallback errorCallback, void * context)
 {
-    CHIP_ERROR error = CHIP_NO_ERROR;
-    esp_err_t espError;
+    CHIP_ERROR error   = CHIP_NO_ERROR;
+    esp_err_t espError = mdns_init();
 
-    espError = mdns_init();
-    VerifyOrExit(espError == ESP_OK, error = CHIP_ERROR_INTERNAL);
-
-exit:
     if (espError != ESP_OK)
     {
         ChipLogError(DeviceLayer, "esp mdns internal error: %s", esp_err_to_name(espError));
+        error = CHIP_ERROR_INTERNAL;
     }
-    initCallback(context, error);
+    else if (!HasIPv6Address())
+    {
+        // Completing the initialization tells the application that it can communicate with other nodes, e.g. to resume
+        // persisted subscriptions. Queries that are sent before there is a network just time out, so wait for an IPv6
+        // address first, like minimal mDNS does.
+        error = DeviceLayer::PlatformMgr().AddEventHandler(CompleteInitOnIPv6Address, 0);
+        if (error == CHIP_NO_ERROR)
+        {
+            ChipLogProgress(DeviceLayer, "Waiting for an IPv6 address to complete the DNS-SD initialization");
+            sPendingInitCallback = initCallback;
+            sPendingInitContext  = context;
+            return CHIP_NO_ERROR;
+        }
+    }
 
+    initCallback(context, error);
     return error;
 }
 
