@@ -25,15 +25,9 @@ namespace Dnssd {
 CHIP_ERROR OpenThreadDnssdInit(DnssdAsyncReturnCallback initCallback, DnssdAsyncReturnCallback errorCallback, void * context)
 {
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD_SRP_CLIENT
-    ReturnErrorOnFailure(ThreadStackMgr().SetSrpDnsCallbacks(initCallback, errorCallback, context));
-
-    uint8_t macBuffer[ConfigurationManager::kPrimaryMACAddressLength];
-    MutableByteSpan mac(macBuffer);
-    char hostname[kHostNameMaxLength + 1] = "";
-    ReturnErrorOnFailure(DeviceLayer::ConfigurationMgr().GetPrimaryMACAddress(mac));
-    TEMPORARY_RETURN_IGNORED MakeHostName(hostname, sizeof(hostname), mac);
-
-    return ThreadStackMgr().ClearSrpHost(hostname);
+    // Don't remove the host registered before a reboot first. Some SRP servers (e.g. IKEA Dirigera) then keep its services and
+    // refuse to register them again. Registering the same host and services again simply updates them.
+    return ThreadStackMgr().SetSrpDnsCallbacks(initCallback, errorCallback, context);
 #else
     return CHIP_ERROR_NOT_IMPLEMENTED;
 #endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD_SRP_CLIENT

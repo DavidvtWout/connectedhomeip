@@ -1210,6 +1210,14 @@ void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientStateChange
         dnsConfig.mServerSockAddr.mAddress = aServerSockAddr->mAddress;
         otDnsClientSetDefaultConfig(ThreadStackMgrImpl().OTInstance(), &dnsConfig);
 #endif
+
+        // Must come after setting the DNS server, because this triggers DNS queries.
+        SrpClient & srpClient = ThreadStackMgrImpl().mSrpClient;
+        if (!srpClient.mIsInitialized && srpClient.mInitializedCallback != nullptr)
+        {
+            srpClient.mIsInitialized = true;
+            srpClient.mInitializedCallback(srpClient.mCallbackContext, CHIP_NO_ERROR);
+        }
     }
     else
     {
@@ -1533,8 +1541,22 @@ CHIP_ERROR GenericThreadStackManagerImpl_OpenThread<ImplClass>::_SetSrpDnsCallba
                                                                                     DnsAsyncReturnCallback aErrorCallback,
                                                                                     void * aContext)
 {
+    VerifyOrReturnError(mOTInst, CHIP_ERROR_INCORRECT_STATE);
+
+    Impl()->LockThreadStack();
+
     mSrpClient.mInitializedCallback = aInitCallback;
     mSrpClient.mCallbackContext     = aContext;
+    // If no SRP server has been found yet, OnSrpClientStateChange completes the initialization.
+    mSrpClient.mIsInitialized = otSrpClientIsRunning(mOTInst);
+    const bool isInitialized  = mSrpClient.mIsInitialized;
+
+    Impl()->UnlockThreadStack();
+
+    if (isInitialized && aInitCallback != nullptr)
+    {
+        aInitCallback(aContext, CHIP_NO_ERROR);
+    }
     return CHIP_NO_ERROR;
 }
 
