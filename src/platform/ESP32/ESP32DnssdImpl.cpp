@@ -33,6 +33,9 @@ namespace {
 
 static constexpr uint32_t kTimeoutMilli = 3000;
 static constexpr size_t kMaxResults     = 20;
+// A query only completes before its timeout when it has the maximum number of results. When resolving a specific instance,
+// the first answer is enough. All IP addresses in that answer belong to the same result.
+static constexpr size_t kMaxResolveResults = 1;
 
 } // namespace
 
@@ -616,7 +619,7 @@ static void MdnsQueryDone(intptr_t context)
                     mdns_query_async_delete(resolveCtx->mSrvQueryHandle);
                     resolveCtx->mAddrQueryResult = nullptr;
                     resolveCtx->mSrvQueryHandle  = mdns_query_async_new(result->hostname, NULL, NULL, MDNS_TYPE_AAAA, kTimeoutMilli,
-                                                                        kMaxResults, MdnsQueryNotifier);
+                                                                        kMaxResolveResults, MdnsQueryNotifier);
                     if (!resolveCtx->mSrvQueryHandle)
                     {
                         resolveCtx->mResolveCb(ctx->mCbContext, nullptr, Span<Inet::IPAddress>(), CHIP_ERROR_NO_MEMORY);
@@ -694,10 +697,10 @@ CHIP_ERROR EspDnssdResolve(DnssdService * service, chip::Inet::InterfaceId inter
 {
     CHIP_ERROR error              = CHIP_NO_ERROR;
     mdns_search_once_t * querySrv = mdns_query_async_new(service->mName, service->mType, GetProtocolString(service->mProtocol),
-                                                         MDNS_TYPE_SRV, kTimeoutMilli, kMaxResults, MdnsQueryNotifier);
+                                                         MDNS_TYPE_SRV, kTimeoutMilli, kMaxResolveResults, MdnsQueryNotifier);
     VerifyOrReturnError(querySrv, CHIP_ERROR_NO_MEMORY);
     mdns_search_once_t * queryTxt = mdns_query_async_new(service->mName, service->mType, GetProtocolString(service->mProtocol),
-                                                         MDNS_TYPE_TXT, kTimeoutMilli, kMaxResults, MdnsQueryNotifier);
+                                                         MDNS_TYPE_TXT, kTimeoutMilli, kMaxResolveResults, MdnsQueryNotifier);
     if (!queryTxt)
     {
         mdns_query_async_delete(querySrv);
