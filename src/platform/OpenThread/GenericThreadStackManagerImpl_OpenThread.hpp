@@ -1208,6 +1208,9 @@ void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientStateChange
         // Set DNS server config to be set at the SRP server address
         otDnsQueryConfig dnsConfig         = *otDnsClientGetDefaultConfig(ThreadStackMgrImpl().OTInstance());
         dnsConfig.mServerSockAddr.mAddress = aServerSockAddr->mAddress;
+        // The first messages after joining the network are often lost. Retry sooner than OpenThread does by default (7 seconds).
+        dnsConfig.mResponseTimeout = 2000;
+        dnsConfig.mMaxTxAttempts   = 10;
         otDnsClientSetDefaultConfig(ThreadStackMgrImpl().OTInstance(), &dnsConfig);
 #endif
 
