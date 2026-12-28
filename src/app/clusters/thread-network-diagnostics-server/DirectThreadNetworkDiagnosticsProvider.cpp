@@ -35,6 +35,19 @@ using namespace chip::DeviceLayer;
 
 namespace chip::app::Clusters::ThreadNetworkDiagnostics {
 
+#if (CHIP_DEVICE_CONFIG_ENABLE_THREAD && !CHIP_DEVICE_CONFIG_USES_OTBR_POSIX_DBUS_STACK)
+namespace {
+
+class ScopedThreadLock
+{
+public:
+    ScopedThreadLock() { ThreadStackMgr().LockThreadStack(); }
+    ~ScopedThreadLock() { ThreadStackMgr().UnlockThreadStack(); }
+};
+
+} // namespace
+#endif // (CHIP_DEVICE_CONFIG_ENABLE_THREAD && !CHIP_DEVICE_CONFIG_USES_OTBR_POSIX_DBUS_STACK)
+
 /*
  * @brief Get runtime value from the thread network based on the given attribute ID.
  *        The info is encoded via the AttributeValueEncoder.
@@ -61,6 +74,10 @@ CHIP_ERROR DirectThreadNetworkDiagnosticsProvider::ReadAttribute(AttributeId att
     CHIP_ERROR err;
 #if (CHIP_DEVICE_CONFIG_ENABLE_THREAD && !CHIP_DEVICE_CONFIG_USES_OTBR_POSIX_DBUS_STACK)
     otInstance * otInst = ThreadStackMgrImpl().OTInstance();
+
+    // OpenThread can run in another task. Keep it locked until the value is encoded, because some of these functions return
+    // pointers to data that is owned by OpenThread.
+    ScopedThreadLock threadLock;
 
     if (!otDatasetIsCommissioned(otInst))
     {
