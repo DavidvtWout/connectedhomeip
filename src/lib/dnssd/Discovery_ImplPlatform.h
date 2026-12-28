@@ -94,6 +94,23 @@ private:
     static void HandleNodeIdResolve(void * context, DnssdService * result, const Span<Inet::IPAddress> & addresses,
                                     CHIP_ERROR error);
 
+    // The platform doesn't report which node it failed to resolve, so remember the node of every active request.
+    struct NodeIdRequest
+    {
+        uintptr_t id = 0; // 0 if unused
+        PeerId peerId;
+    };
+    static constexpr size_t kMaxNodeIdRequests = 8;
+
+    // Returns the context to pass to the platform. This is an ID instead of a pointer, so that it's safe if the platform calls
+    // the callback more than once, or after the request has been dropped.
+    void * AddNodeIdRequest(const PeerId & peerId);
+    // Returns an empty PeerId if the request is unknown.
+    PeerId TakeNodeIdRequest(void * context);
+
+    NodeIdRequest mNodeIdRequests[kMaxNodeIdRequests];
+    uintptr_t mLastNodeIdRequestId = 0;
+
     State mState = State::kUninitialized;
     uint8_t mCommissionableInstanceName[sizeof(uint64_t)];
     OperationalResolveDelegate * mOperationalDelegate = nullptr;

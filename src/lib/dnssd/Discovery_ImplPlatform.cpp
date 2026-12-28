@@ -325,10 +325,50 @@ CHIP_ERROR AddTxtRecord(TxtFieldKey key, TextEntry * entries, size_t & entriesCo
 
 } // namespace
 
+void * DiscoveryImplPlatform::AddNodeIdRequest(const PeerId & peerId)
+{
+    // Unused requests have the lowest ID. If all of them are in use, replace the oldest one. A failure of that request is then no
+    // longer reported.
+    NodeIdRequest * request = &mNodeIdRequests[0];
+    for (NodeIdRequest & candidate : mNodeIdRequests)
+    {
+        if (candidate.id < request->id)
+        {
+            request = &candidate;
+        }
+    }
+
+    if (++mLastNodeIdRequestId == 0)
+    {
+        ++mLastNodeIdRequestId;
+    }
+    request->id     = mLastNodeIdRequestId;
+    request->peerId = peerId;
+    return reinterpret_cast<void *>(request->id);
+}
+
+PeerId DiscoveryImplPlatform::TakeNodeIdRequest(void * context)
+{
+    const uintptr_t id = reinterpret_cast<uintptr_t>(context);
+    VerifyOrReturnValue(id != 0, PeerId());
+
+    for (NodeIdRequest & request : mNodeIdRequests)
+    {
+        if (request.id == id)
+        {
+            const PeerId peerId = request.peerId;
+            request             = NodeIdRequest();
+            return peerId;
+        }
+    }
+    return PeerId();
+}
+
 void DiscoveryImplPlatform::HandleNodeIdResolve(void * context, DnssdService * result, const Span<Inet::IPAddress> & addresses,
                                                 CHIP_ERROR error)
 {
-    DiscoveryImplPlatform * impl = static_cast<DiscoveryImplPlatform *>(context);
+    DiscoveryImplPlatform * impl = &GetInstance();
+    const PeerId requestedPeerId = impl->TakeNodeIdRequest(context);
 
     if (impl->mOperationalDelegate == nullptr)
     {
@@ -338,13 +378,13 @@ void DiscoveryImplPlatform::HandleNodeIdResolve(void * context, DnssdService * r
 
     if (CHIP_NO_ERROR != error)
     {
-        impl->mOperationalDelegate->OnOperationalNodeResolutionFailed(PeerId(), error);
+        impl->mOperationalDelegate->OnOperationalNodeResolutionFailed(requestedPeerId, error);
         return;
     }
 
     if (result == nullptr)
     {
-        impl->mOperationalDelegate->OnOperationalNodeResolutionFailed(PeerId(), CHIP_ERROR_UNKNOWN_RESOURCE_ID);
+        impl->mOperationalDelegate->OnOperationalNodeResolutionFailed(requestedPeerId, CHIP_ERROR_UNKNOWN_RESOURCE_ID);
         return;
     }
 
@@ -352,7 +392,7 @@ void DiscoveryImplPlatform::HandleNodeIdResolve(void * context, DnssdService * r
     error = ExtractIdFromInstanceName(result->mName, &peerId);
     if (CHIP_NO_ERROR != error)
     {
-        impl->mOperationalDelegate->OnOperationalNodeResolutionFailed(PeerId(), error);
+        impl->mOperationalDelegate->OnOperationalNodeResolutionFailed(requestedPeerId, error);
         return;
     }
 
@@ -701,11 +741,25 @@ CHIP_ERROR DiscoveryImplPlatform::ResolveNodeId(const PeerId & peerId)
     service.mProtocol    = DnssdServiceProtocol::kDnssdProtocolTcp;
     service.mAddressType = Inet::IPAddressType::kAny;
 
-    return ChipDnssdResolve(&service, Inet::InterfaceId::Null(), HandleNodeIdResolve, this);
+    void * requestContext = AddNodeIdRequest(peerId);
+    CHIP_ERROR error      = ChipDnssdResolve(&service, Inet::InterfaceId::Null(), HandleNodeIdResolve, requestContext);
+    if (error != CHIP_NO_ERROR)
+    {
+        (void) TakeNodeIdRequest(requestContext);
+    }
+    return error;
 }
 
 void DiscoveryImplPlatform::NodeIdResolutionNoLongerNeeded(const PeerId & peerId)
 {
+    for (NodeIdRequest & request : mNodeIdRequests)
+    {
+        if (request.id != 0 && request.peerId == peerId)
+        {
+            request = NodeIdRequest();
+        }
+    }
+
     char name[Common::kInstanceNameMaxLength + 1];
     ReturnOnFailure(MakeInstanceName(name, sizeof(name), peerId));
     ChipDnssdResolveNoLongerNeeded(name);
