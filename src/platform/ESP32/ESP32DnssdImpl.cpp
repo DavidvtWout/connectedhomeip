@@ -199,8 +199,12 @@ CHIP_ERROR EspDnssdPublishService(const DnssdService * service, DnssdPublishCall
     CHIP_ERROR error        = CHIP_NO_ERROR;
     mdns_txt_item_t * items = nullptr;
     esp_err_t espError;
+    char currentHostName[MDNS_NAME_BUF_LEN] = "";
 
-    if (strcmp(service->mHostName, "") != 0)
+    // The mDNS component only has one host name of its own. If the application has already set it, add the services to that
+    // host instead of renaming it.
+    const bool hasHostName = mdns_hostname_get(currentHostName) == ESP_OK && currentHostName[0] != '\0';
+    if (!hasHostName && strcmp(service->mHostName, "") != 0)
     {
         VerifyOrExit(mdns_hostname_set(service->mHostName) == ESP_OK, error = CHIP_ERROR_INTERNAL);
     }
@@ -235,7 +239,8 @@ CHIP_ERROR EspDnssdPublishService(const DnssdService * service, DnssdPublishCall
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
     for (size_t i = 0; i < service->mSubTypeSize; i++)
     {
-        mdns_service_subtype_add_for_host(service->mName, service->mType, GetProtocolString(service->mProtocol), service->mHostName,
+        // Don't look up the service by service->mHostName, because the application may have set another host name.
+        mdns_service_subtype_add_for_host(service->mName, service->mType, GetProtocolString(service->mProtocol), nullptr,
                                           service->mSubTypes[i]);
     }
 #endif
