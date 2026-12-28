@@ -244,6 +244,9 @@ private:
     static void OnSrpClientStateChange(const otSockAddr * aServerSockAddr, void * aContext);
 
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD_DNS_CLIENT
+    // Use the SRP server as DNS server. The Thread stack must be locked.
+    static void ConfigureDnsClient(otInstance * aInstance, const otIp6Address & aServerAddress);
+
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD_COMMISSIONABLE_DISCOVERY
     // Thread supports both operational and commissionable discovery, so buffers sizes must be worst case.
     static constexpr uint8_t kMaxDnsServiceTxtEntriesNumber =

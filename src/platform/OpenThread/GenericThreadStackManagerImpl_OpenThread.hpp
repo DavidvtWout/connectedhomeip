@@ -765,6 +765,17 @@ CHIP_ERROR GenericThreadStackManagerImpl_OpenThread<ImplClass>::DoAttach(otInsta
 {
     VerifyOrReturnError(otInst != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
     mOTInst = otInst;
+
+#if CHIP_DEVICE_CONFIG_ENABLE_THREAD_SRP_CLIENT
+    // The SRP client is shared with the application, but only supports one callback of each type. These replace the callbacks of
+    // the application, so it must set up its own SRP host and services before attaching.
+    Impl()->LockThreadStack();
+    memset(&mSrpClient, 0, sizeof(mSrpClient));
+    otSrpClientSetCallback(mOTInst, &OnSrpClientNotification, nullptr);
+    otSrpClientEnableAutoStartMode(mOTInst, &OnSrpClientStateChange, nullptr);
+    Impl()->UnlockThreadStack();
+#endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD_SRP_CLIENT
+
     return CHIP_NO_ERROR;
 }
 
@@ -1122,8 +1133,11 @@ void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientNotificatio
                 memset(ThreadStackMgrImpl().mSrpClient.mHostName, 0, sizeof(ThreadStackMgrImpl().mSrpClient.mHostName));
 
                 ThreadStackMgrImpl().mSrpClient.mIsInitialized = true;
-                ThreadStackMgrImpl().mSrpClient.mInitializedCallback(ThreadStackMgrImpl().mSrpClient.mCallbackContext,
-                                                                     CHIP_NO_ERROR);
+                if (ThreadStackMgrImpl().mSrpClient.mInitializedCallback != nullptr)
+                {
+                    ThreadStackMgrImpl().mSrpClient.mInitializedCallback(ThreadStackMgrImpl().mSrpClient.mCallbackContext,
+                                                                         CHIP_NO_ERROR);
+                }
 
                 if (ThreadStackMgrImpl().mIsSrpClearAllRequested)
                 {
@@ -1135,16 +1149,21 @@ void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientNotificatio
 
         if (aRemovedServices)
         {
-            otSrpClientService * otService = const_cast<otSrpClientService *>(aRemovedServices);
-            otSrpClientService * next      = nullptr;
-            using Service                  = typename SrpClient::Service;
+            const otSrpClientService * otService = aRemovedServices;
+            const otSrpClientService * next      = nullptr;
 
-            // Clear memory for all removed services.
+            // Clear memory for all removed services, except for those that were added by the application.
             do
             {
-                next         = otService->mNext;
-                auto service = reinterpret_cast<Service *>(reinterpret_cast<size_t>(otService) - offsetof(Service, mService));
-                memset(service, 0, sizeof(Service));
+                next = otService->mNext;
+                for (typename SrpClient::Service & service : ThreadStackMgrImpl().mSrpClient.mServices)
+                {
+                    if (&service.mService == otService)
+                    {
+                        memset(&service, 0, sizeof(service));
+                        break;
+                    }
+                }
                 otService = next;
             } while (otService);
         }
@@ -1188,6 +1207,20 @@ void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientNotificatio
     }
 }
 
+#if CHIP_DEVICE_CONFIG_ENABLE_THREAD_DNS_CLIENT
+template <class ImplClass>
+void GenericThreadStackManagerImpl_OpenThread<ImplClass>::ConfigureDnsClient(otInstance * aInstance,
+                                                                             const otIp6Address & aServerAddress)
+{
+    otDnsQueryConfig dnsConfig         = *otDnsClientGetDefaultConfig(aInstance);
+    dnsConfig.mServerSockAddr.mAddress = aServerAddress;
+    // The first messages after joining the network are often lost. Retry sooner than OpenThread does by default (7 seconds).
+    dnsConfig.mResponseTimeout = 2000;
+    dnsConfig.mMaxTxAttempts   = 10;
+    otDnsClientSetDefaultConfig(aInstance, &dnsConfig);
+}
+#endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD_DNS_CLIENT
+
 template <class ImplClass>
 void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientStateChange(const otSockAddr * aServerSockAddr,
                                                                                  void * aContext)
@@ -1205,13 +1238,7 @@ void GenericThreadStackManagerImpl_OpenThread<ImplClass>::OnSrpClientStateChange
                         Encoding::BigEndian::HostSwap16(aServerSockAddr->mAddress.mFields.m16[7]));
 
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD_DNS_CLIENT
-        // Set DNS server config to be set at the SRP server address
-        otDnsQueryConfig dnsConfig         = *otDnsClientGetDefaultConfig(ThreadStackMgrImpl().OTInstance());
-        dnsConfig.mServerSockAddr.mAddress = aServerSockAddr->mAddress;
-        // The first messages after joining the network are often lost. Retry sooner than OpenThread does by default (7 seconds).
-        dnsConfig.mResponseTimeout = 2000;
-        dnsConfig.mMaxTxAttempts   = 10;
-        otDnsClientSetDefaultConfig(ThreadStackMgrImpl().OTInstance(), &dnsConfig);
+        ConfigureDnsClient(ThreadStackMgrImpl().OTInstance(), aServerSockAddr->mAddress);
 #endif
 
         // Must come after setting the DNS server, because this triggers DNS queries.
@@ -1486,7 +1513,8 @@ CHIP_ERROR GenericThreadStackManagerImpl_OpenThread<ImplClass>::_ClearAllSrpHost
 template <class ImplClass>
 CHIP_ERROR GenericThreadStackManagerImpl_OpenThread<ImplClass>::_SetupSrpHost(const char * aHostName)
 {
-    CHIP_ERROR error = CHIP_NO_ERROR;
+    CHIP_ERROR error             = CHIP_NO_ERROR;
+    const char * currentHostName = nullptr;
 
     VerifyOrReturnError(mSrpClient.mIsInitialized, CHIP_ERROR_UNINITIALIZED);
 
@@ -1494,6 +1522,13 @@ CHIP_ERROR GenericThreadStackManagerImpl_OpenThread<ImplClass>::_SetupSrpHost(co
 
     VerifyOrExit(aHostName, error = CHIP_ERROR_INVALID_ARGUMENT);
     VerifyOrExit(strlen(aHostName) <= Dnssd::kHostNameMaxLength, error = CHIP_ERROR_INVALID_STRING_LENGTH);
+
+    // The SRP client only has one host. If the application has already set it up, add the services to that host.
+    currentHostName = otSrpClientGetHostInfo(mOTInst)->mName;
+    if (currentHostName != nullptr && currentHostName != mSrpClient.mHostName)
+    {
+        ExitNow();
+    }
 
     // Avoid adding the same host name multiple times
     if (strcmp(mSrpClient.mHostName, aHostName) != 0)
@@ -1553,6 +1588,14 @@ CHIP_ERROR GenericThreadStackManagerImpl_OpenThread<ImplClass>::_SetSrpDnsCallba
     // If no SRP server has been found yet, OnSrpClientStateChange completes the initialization.
     mSrpClient.mIsInitialized = otSrpClientIsRunning(mOTInst);
     const bool isInitialized  = mSrpClient.mIsInitialized;
+
+#if CHIP_DEVICE_CONFIG_ENABLE_THREAD_DNS_CLIENT
+    if (isInitialized)
+    {
+        // The server may have been found before OnSrpClientStateChange was registered.
+        ConfigureDnsClient(mOTInst, otSrpClientGetServerAddress(mOTInst)->mAddress);
+    }
+#endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD_DNS_CLIENT
 
     Impl()->UnlockThreadStack();
 
