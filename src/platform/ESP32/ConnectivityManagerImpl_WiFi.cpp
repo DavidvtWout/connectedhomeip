@@ -337,12 +337,21 @@ CHIP_ERROR ConnectivityManagerImpl::_GetAndLogWiFiStatsCounters(void)
 
 CHIP_ERROR ConnectivityManagerImpl::InitWiFi()
 {
+    // The application can take control of the station interface before the Matter stack is initialized.
+    const bool isApplicationControlled = (mWiFiStationMode == kWiFiStationMode_ApplicationControlled);
+
     mLastStationConnectFailTime   = System::Clock::kZero;
-    mWiFiStationMode              = kWiFiStationMode_Disabled;
+    mWiFiStationMode              = isApplicationControlled ? kWiFiStationMode_ApplicationControlled : kWiFiStationMode_Disabled;
     mWiFiStationState             = kWiFiStationState_NotConnected;
     mWiFiStationReconnectInterval = System::Clock::Milliseconds32(CHIP_DEVICE_CONFIG_WIFI_STATION_RECONNECT_INTERVAL);
 
     mFlags.SetRaw(0);
+
+    if (isApplicationControlled)
+    {
+        // Leave the WiFi mode and configuration alone and only track the state of the station interface.
+        return DeviceLayer::SystemLayer().ScheduleWork(DriveStationState, NULL);
+    }
 
     // TODO Initialize the Chip Addressing and Routing Module.
 
