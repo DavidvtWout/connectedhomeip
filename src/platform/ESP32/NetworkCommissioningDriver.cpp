@@ -16,6 +16,7 @@
  */
 
 #include <lib/support/CodeUtils.h>
+#include <app/server/Server.h>
 #include <lib/support/SafeInt.h>
 #include <platform/CHIPDeviceLayer.h>
 #include <platform/ESP32/ESP32Utils.h>
@@ -118,6 +119,36 @@ CHIP_ERROR ESPWiFiDriver::Init(NetworkStatusChangeCallback * networkStatusChange
     // the fail-safe armed. Since ESP-WiFi persists all wifi credentials changes, the backup must
     // be restored on the boot. If there's no backup, the below function is a no-op.
     return RevertConfiguration();
+}
+
+
+CHIP_ERROR ESPWiFiDriver::RefreshNetworkInfo()
+{
+    VerifyOrReturnError(chip::Server::GetInstance().GetFailSafeContext().IsFailSafeFullyDisarmed(),
+                        CHIP_ERROR_INCORRECT_STATE);
+
+    wifi_config_t stationConfig{};
+    VerifyOrReturnError(esp_wifi_get_config(WIFI_IF_STA, &stationConfig) == ESP_OK, CHIP_ERROR_INTERNAL);
+
+    WiFiNetwork network{};
+    size_t ssidLen = strnlen(reinterpret_cast<const char *>(stationConfig.sta.ssid),
+                             sizeof(stationConfig.sta.ssid));
+    size_t credentialsLen = strnlen(reinterpret_cast<const char *>(stationConfig.sta.password),
+                                    sizeof(stationConfig.sta.password));
+
+    VerifyOrReturnError(ssidLen <= sizeof(network.ssid), CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(credentialsLen <= sizeof(network.credentials), CHIP_ERROR_INVALID_ARGUMENT);
+
+    if (ssidLen > 0)
+    {
+        memcpy(network.ssid, stationConfig.sta.ssid, ssidLen);
+        memcpy(network.credentials, stationConfig.sta.password, credentialsLen);
+        network.ssidLen = static_cast<uint8_t>(ssidLen);
+        network.credentialsLen = static_cast<uint8_t>(credentialsLen);
+    }
+
+    mStagingNetwork = network;
+    return CHIP_NO_ERROR;
 }
 
 void ESPWiFiDriver::Shutdown()

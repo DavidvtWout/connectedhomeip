@@ -117,6 +117,7 @@ public:
     // BaseDriver
     NetworkIterator * GetNetworks() override { return new WiFiNetworkIterator(this); }
     CHIP_ERROR Init(NetworkStatusChangeCallback * networkStatusChangeCallback) override;
+    CHIP_ERROR RefreshNetworkInfo();
     void Shutdown() override;
 
     // WirelessDriver
